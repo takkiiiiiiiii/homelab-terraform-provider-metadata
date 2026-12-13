@@ -1,0 +1,61 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: metadata_test
+          MYSQL_USER: metadata_test
+          MYSQL_PASSWORD: ci-fixture
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - run: make check dist
+      - uses: actions/checkout@v4
+        with:
+          repository: takkiiiiiiiii/homelab-metadata-api
+          ref: 41a669ffd0c7b10a675578c2f4b865c0971cbbbc
+          path: test-api
+          token: ${{ secrets.METADATA_API_REPO_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Test Terraform against the dedicated API and MySQL
+        env:
+          DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          DB_NAME: metadata_test
+          DB_USER: metadata_test
+          DB_PASSWORD: ci-fixture
+          METADATA_TEST_ENDPOINT: http://127.0.0.1:18080
+          HTTP_PORT: 18080
+          TF_ACC: 1
+        run: |
+          export MYSQL_PWD="$DB_PASSWORD"
+          for script in test-api/db/migrations/*.up.sql test-api/db/seeds/seed_home_lab.sql; do
+            mysql --protocol=TCP -h 127.0.0.1 -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < "$script"
+          done
+          (cd test-api && go build -o "$RUNNER_TEMP/metadata-server" ./cmd/server)
+          MANAGEMENT_API_TOKEN="$(openssl rand -hex 32)"
+          echo "::add-mask::$MANAGEMENT_API_TOKEN"
+          export MANAGEMENT_API_TOKEN METADATA_TEST_TOKEN="$MANAGEMENT_API_TOKEN"
+          "$RUNNER_TEMP/metadata-server" &
+          api_pid=$!
+          trap 'kill "$api_pid"' EXIT
+          curl --fail --retry 12 --retry-connrefused --retry-delay 1 "$METADATA_TEST_ENDPOINT/readyz"
+          export TF_ACC_TERRAFORM_PATH="$(command -v terraform)"
+          go test -count=1 -run TestAccMetadata ./internal/provider

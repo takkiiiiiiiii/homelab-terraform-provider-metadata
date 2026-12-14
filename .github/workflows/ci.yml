@@ -1,10 +1,27 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+    outputs:
+      artifact-id:
+        description: Release assets produced by this test run
+        value: ${{ jobs.provider.outputs.artifact-id }}
+    inputs:
+      package-release:
+        type: boolean
+        default: false
+    secrets:
+      METADATA_API_REPO_READ_TOKEN:
+        required: true
 permissions:
   contents: read
 jobs:
   provider:
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     services:
       mysql:
         image: mysql:8.4
@@ -19,25 +36,27 @@ jobs:
           --health-cmd="mysqladmin ping -h 127.0.0.1"
           --health-interval=5s --health-timeout=5s --health-retries=24
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
       - run: make check dist
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: takkiiiiiiiii/homelab-metadata-api
           ref: 41a669ffd0c7b10a675578c2f4b865c0971cbbbc
           path: test-api
-          token: ${{ secrets.METADATA_API_REPO_READ_TOKEN || github.token }}
+          token: ${{ secrets.METADATA_API_REPO_READ_TOKEN }}
           persist-credentials: false
       - name: Test Terraform against the dedicated API and MySQL
         env:
-          DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          DB_PORT: ${{ job.services.mysql.ports['3306'] }}
           DB_NAME: metadata_test
           DB_USER: metadata_test
           DB_PASSWORD: ci-fixture
@@ -59,3 +78,26 @@ jobs:
           curl --fail --retry 12 --retry-connrefused --retry-delay 1 "$METADATA_TEST_ENDPOINT/readyz"
           export TF_ACC_TERRAFORM_PATH="$(command -v terraform)"
           go test -count=1 -run TestAccMetadata ./internal/provider
+      - name: Package verified mirror binaries for Release
+        if: inputs.package-release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir release-assets
+          binary="terraform-provider-metadata_${TAG}"
+          mirror="bin/mirror/homelab.internal/takkiiiiiiiii/metadata/${TAG#v}"
+          for platform in darwin_arm64 linux_amd64 linux_arm64; do
+            install -m 755 "$mirror/$platform/$binary" "release-assets/${binary}_$platform"
+          done
+          cd release-assets
+          sha256sum "${binary}_"{darwin_arm64,linux_amd64,linux_arm64} > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.package-release
+        with:
+          name: provider-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

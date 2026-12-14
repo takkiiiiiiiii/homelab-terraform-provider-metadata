@@ -1,0 +1,81 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-tag:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Match the release tag to the Makefile
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(make -s print-version)
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$TAG" != "v$version" ]]; then
+            echo 'Expected vMAJOR.MINOR.PATCH matching the Makefile VERSION.' >&2
+            exit 1
+          fi
+
+  test-and-build:
+    needs: validate-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      package-release: true
+    secrets:
+      METADATA_API_REPO_READ_TOKEN: ${{ secrets.METADATA_API_REPO_READ_TOKEN }}
+
+  publish:
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.test-and-build.outputs.artifact-id }}
+          path: release-assets
+          merge-multiple: true
+      - name: Verify the three binaries and create a new private Release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          assets=()
+          for platform in darwin_arm64 linux_amd64 linux_arm64; do
+            assets+=("terraform-provider-metadata_${TAG}_${platform}")
+          done
+          sha256sum "${assets[@]}" | cmp - SHA256SUMS
+
+          repo="repos/$GITHUB_REPOSITORY"
+          private=$(gh api "$repo" --jq '.private')
+          if [[ "$private" != true ]]; then
+            echo 'Expected a private repository.' >&2
+            exit 1
+          fi
+          # Listing includes drafts for a caller with write access. Fail closed on API errors.
+          tags=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            echo "Release or draft already exists for $TAG." >&2
+            exit 1
+          fi
+          commit=$(gh api "$repo/commits/$TAG" --jq '.sha')
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo 'Tag no longer points to the tested commit.' >&2
+            exit 1
+          fi
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes

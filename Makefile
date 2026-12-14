@@ -16,3 +16,7 @@ dist:
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
 		-o bin/mirror/homelab.internal/takkiiiiiiiii/metadata/$(VERSION)/$${os}_$${arch}/$(PROVIDER)_v$(VERSION) .; \
 	done
+
+.PHONY: print-version
+print-version:
+	@printf '%s\n' '$(VERSION)'

@@ -63,3 +63,35 @@ TF_ACC=1 TF_ACC_TERRAFORM_PATH="$(command -v terraform)" go test -count=1 -run T
 ```
 
 専用 API の URL を METADATA_TEST_ENDPOINT、専用の管理トークンを METADATA_TEST_TOKEN に設定する。テストではネットワーク home-lan 上に VM のメタデータと鍵を作成・削除する。CI で非公開の API リポジトリを取得する場合は、読み取り専用の METADATA_API_REPO_READ_TOKEN を Actions Secret に設定する。実機試験の手順と完了条件は[基本設計書](docs/basic-design.md)の第15章、第17章を参照。
+
+## Private GitHub Releases からの配布
+
+正式版は Provider リポジトリの Release に raw binary 3本と `SHA256SUMS` を添付する。v0.1.0 のファイル名は以下のとおり。
+
+| 実行環境 | Release asset |
+|---|---|
+| macOS ARM64 | `terraform-provider-metadata_v0.1.0_darwin_arm64` |
+| Linux AMD64 | `terraform-provider-metadata_v0.1.0_linux_amd64` |
+| Linux ARM64 | `terraform-provider-metadata_v0.1.0_linux_arm64` |
+
+### 運用者の公開手順
+
+1. Release Workflow と対象コミットをレビューし、通常の手順で main に取り込む。Makefile の `VERSION` と Provider が報告するバージョンを確認する。
+2. Provider リポジトリの Actions Secret `METADATA_API_REPO_READ_TOKEN` に、非公開の `homelab-metadata-api` の Contents 読み取りに限定したトークンを登録する。テストは MySQL サービスコンテナと専用 API を起動し、管理トークンを実行ごとに生成する。
+3. 同じタグ・Release・draft が存在しないことを確認する。レビュー済みコミットに運用者が `git tag -a v0.1.0 <reviewed-commit> -m v0.1.0` を実行し、`git push origin refs/tags/v0.1.0` でそのタグだけを送る。
+4. Actions の **Release** 実行を確認する。新規タグと Makefile の版が一致すると CI が `make check dist` と Acceptance Test を実行する。成功した実行で生成した3本を検算し、公開ジョブがその artifact を再検算して新規 Release に添付する。公開ジョブだけがこのリポジトリの Contents 書き込みを使用する。
+5. 公開ページで4ファイルを確認する。同じ版の Release または draft が残っている場合、再実行は停止する。失敗した実行と draft を調査し、公開済みバイナリの修正は次のバージョンで配布する。
+
+### ダウンロードと検算
+
+Private Release を読めるアカウントで、新しいディレクトリに全ファイルをダウンロードして検算する。
+
+```sh
+mkdir metadata-v0.1.0
+cd metadata-v0.1.0
+gh release download v0.1.0 --repo takkiiiiiiiii/homelab-terraform-provider-metadata \
+  --pattern 'terraform-provider-metadata_v0.1.0_*' --pattern 'SHA256SUMS'
+shasum -a 256 -c SHA256SUMS
+```
+
+Linux では `sha256sum --check SHA256SUMS` も使用できる。Mac と GitHub-hosted Runner で使用する前に、運用者が3行のハッシュをレビューし、別途 homelab-infra の `scripts/metadata-provider.sha256` に固定する。取得側の `scripts/setup-provider.sh release` は実行環境に合う asset を選び、その固定値で検算してから `homelab.internal/takkiiiiiiiii/metadata/0.1.0/<platform>/terraform-provider-metadata_v0.1.0` に実行権限付きで配置する。Runner の取得用トークンには Provider リポジトリの Contents 読み取り権限が必要。

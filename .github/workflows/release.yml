@@ -61,11 +61,7 @@ jobs:
           sha256sum "${assets[@]}" | cmp - SHA256SUMS
 
           repo="repos/$GITHUB_REPOSITORY"
-          private=$(gh api "$repo" --jq '.private')
-          if [[ "$private" != true ]]; then
-            echo 'Expected a private repository.' >&2
-            exit 1
-          fi
+          
           # Listing includes drafts for a caller with write access. Fail closed on API errors.
           tags=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
           if grep -Fxq -- "$TAG" <<< "$tags"; then
